@@ -77,13 +77,28 @@ def parse_changed_files() -> list[str]:
     if not raw:
         return []
 
+    loaded: object
     try:
         loaded = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            "CHANGED_MARKDOWN_FILES_JSON is not valid JSON. "
-            "Ensure tj-actions/changed-files uses 'json: true'."
-        ) from exc
+    except json.JSONDecodeError:
+        # Backward-compatible fallback for escaped JSON output such as:
+        # [\"docs/a.md\",\"docs/b.md\"]
+        try:
+            loaded = json.loads(bytes(raw, "utf-8").decode("unicode_escape"))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                "CHANGED_MARKDOWN_FILES_JSON is not valid JSON. "
+                "Ensure tj-actions/changed-files uses 'json: true' and 'escape_json: false'."
+            ) from exc
+
+    # Some configurations may produce a JSON string that itself contains JSON.
+    if isinstance(loaded, str):
+        nested = loaded.strip()
+        if nested.startswith("[") or nested.startswith("{"):
+            try:
+                loaded = json.loads(nested)
+            except json.JSONDecodeError:
+                pass
 
     if isinstance(loaded, list):
         return [
@@ -92,11 +107,9 @@ def parse_changed_files() -> list[str]:
             if str(item).strip() and str(item).lower().endswith(".md")
         ]
     if isinstance(loaded, str):
-        return [
-            item.strip()
-            for item in loaded.splitlines()
-            if item.strip() and item.strip().lower().endswith(".md")
-        ]
+        raise RuntimeError(
+            "CHANGED_MARKDOWN_FILES_JSON resolved to a plain string, not a JSON list."
+        )
     raise RuntimeError("CHANGED_MARKDOWN_FILES_JSON must be a JSON array or string.")
 
 

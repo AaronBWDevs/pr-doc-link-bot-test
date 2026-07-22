@@ -29,7 +29,9 @@ jobs:
         with:
           files: |
             **/*.[mM][dD]
+          # Ensure step output is raw JSON (not escaped JSON) so Python can parse it directly.
           json: true
+          escape_json: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
