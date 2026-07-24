@@ -15,6 +15,8 @@ import urllib.request
 
 # Marker used to find and update an existing bot comment instead of duplicating.
 COMMENT_MARKER = "<!-- pr-doc-links-bot -->"
+# Only files under this path map to real portal documentation pages.
+PORTAL_DOC_PREFIX = "hana/content/"
 
 
 def convert_file_to_url(filepath: str, branch_name: str) -> str:
@@ -67,50 +69,46 @@ def github_request(method: str, url: str, token: str, payload: dict | None = Non
         return json.loads(response_body.decode("utf-8"))
 
 
-def parse_changed_files() -> list[str]:
+def get_changed_markdown_files(
+    api_url: str, owner: str, repo: str, pull_number: int, token: str
+) -> list[str]:
     """
-    Read changed markdown files from action output.
+    Retrieve changed .md files in a PR via the GitHub Pull Request Files API.
 
-    Expected input: CHANGED_MARKDOWN_FILES_JSON from tj-actions/changed-files with json: true.
+    GET /repos/{owner}/{repo}/pulls/{pull_number}/files
+
+    Iterates all pages (up to 100 files per page) and returns only files
+    that live under PORTAL_DOC_PREFIX, end with .md (case-insensitive), and
+    were not deleted (status != "removed").
     """
-    raw = os.environ.get("CHANGED_MARKDOWN_FILES_JSON", "[]").strip()
-    if not raw:
-        return []
+    md_files: list[str] = []
+    page = 1
 
-    loaded: object
-    try:
-        loaded = json.loads(raw)
-    except json.JSONDecodeError:
-        # Backward-compatible fallback for escaped JSON output such as:
-        # [\"docs/a.md\",\"docs/b.md\"]
-        try:
-            loaded = json.loads(bytes(raw, "utf-8").decode("unicode_escape"))
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(
-                "CHANGED_MARKDOWN_FILES_JSON is not valid JSON. "
-                "Ensure tj-actions/changed-files uses 'json: true' and 'escape_json: false'."
-            ) from exc
-
-    # Some configurations may produce a JSON string that itself contains JSON.
-    if isinstance(loaded, str):
-        nested = loaded.strip()
-        if nested.startswith("[") or nested.startswith("{"):
-            try:
-                loaded = json.loads(nested)
-            except json.JSONDecodeError:
-                pass
-
-    if isinstance(loaded, list):
-        return [
-            str(item)
-            for item in loaded
-            if str(item).strip() and str(item).lower().endswith(".md")
-        ]
-    if isinstance(loaded, str):
-        raise RuntimeError(
-            "CHANGED_MARKDOWN_FILES_JSON resolved to a plain string, not a JSON list."
+    while True:
+        url = (
+            f"{api_url}/repos/{owner}/{repo}/pulls/{pull_number}/files"
+            f"?per_page=100&page={page}"
         )
-    raise RuntimeError("CHANGED_MARKDOWN_FILES_JSON must be a JSON array or string.")
+        files = github_request("GET", url, token)
+
+        if not isinstance(files, list):
+            break
+
+        for file_entry in files:
+            filename = str(file_entry.get("filename", ""))
+            status = str(file_entry.get("status", ""))
+            if (
+                filename.lower().startswith(PORTAL_DOC_PREFIX)
+                and filename.lower().endswith(".md")
+                and status != "removed"
+            ):
+                md_files.append(filename)
+
+        if len(files) < 100:
+            break
+        page += 1
+
+    return md_files
 
 
 def build_comment_body(markdown_files: list[str], branch_name: str) -> str:
@@ -218,7 +216,7 @@ def main() -> None:
     source_branch = str(pull_request.get("head", {}).get("ref", ""))
     logging.info("PR source branch: %s", source_branch)
 
-    markdown_files = parse_changed_files()
+    markdown_files = get_changed_markdown_files(api_url, owner, repo, pull_number, token)
     markdown_files = sorted(set(markdown_files))
 
     logging.info("Detected %d changed Markdown file(s).", len(markdown_files))
